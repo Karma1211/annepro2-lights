@@ -1,0 +1,41 @@
+diff --git a/keyboards/annepro2/annepro2.c b/keyboards/annepro2/annepro2.c
+index 9e72dbf6..0248e3bf 100644
+--- a/keyboards/annepro2/annepro2.c
++++ b/keyboards/annepro2/annepro2.c
+@@ -114,12 +114,19 @@ void keyboard_post_init_kb(void) {
+     keyboard_post_init_user();
+ }
+ 
++// One byte from the Bluetooth chip. A keymap can take this over (tamer does).
++// The default is what this board always did: every 11 bytes are one message, the last byte is Caps Lock.
++__attribute__((weak)) void ap2_ble_byte(uint8_t byte) {
++    static uint8_t  n;
++    static uint32_t last;
++    if (timer_elapsed32(last) > 10) n = 0;
++    last = timer_read32();
++    ((uint8_t *)&ble_capslock)[n] = byte;
++    if (++n == sizeof(ble_capslock_t)) n = 0;
++}
++
+ void matrix_scan_kb(void) {
+-    // if there's stuff on the ble serial buffer
+-    // read it into the capslock struct
+-    while (!sdGetWouldBlock(&SD1)) {
+-        sdReadTimeout(&SD1, (uint8_t *)&ble_capslock, sizeof(ble_capslock_t), 10);
+-    }
++    while (!sdGetWouldBlock(&SD1)) ap2_ble_byte(sdGet(&SD1));
+ 
+     /* While there's data from LED keyboard sent - read it. */
+     while (!sdGetWouldBlock(&SD0)) {
+diff --git a/keyboards/annepro2/annepro2.h b/keyboards/annepro2/annepro2.h
+index a33194f9..ab91d17f 100644
+--- a/keyboards/annepro2/annepro2.h
++++ b/keyboards/annepro2/annepro2.h
+@@ -25,6 +25,7 @@ typedef struct __attribute__((__packed__)) {
+     bool    caps_lock;
+ } ble_capslock_t;
+ extern ble_capslock_t ble_capslock;
++void                  ap2_ble_byte(uint8_t byte);
+ 
+ enum AP2KeyCodes {
+     KC_AP2_BT1 = QK_KB_0,

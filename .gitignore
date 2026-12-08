@@ -1,0 +1,14 @@
+src/
+toolchain/
+.venv/
+stock/
+.DS_Store
+node_modules/
+
+studio/tools/kblink
+studio/tools/kblink.new
+keyboard-info.json
+app/build/
+
+claude-activity.json
+my-colors.json

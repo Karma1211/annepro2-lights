@@ -1,0 +1,123 @@
+diff --git a/main.c b/main.c
+index b04bd97..c3fcf6e 100644
+--- a/main.c
++++ b/main.c
+@@ -58,7 +58,33 @@ int main(void) {
+   // start the handler for commands coming from the main MCU
+   protoInit(&proto, commandCallback);
+   msg_t msg;
++  uint8_t taken = 0;      /* how far serialRing has been read */
++  bool wasPolled = false;
++  systime_t heard = chVTGetSystemTimeX();
+   while (true) {
++    if (serialPolled && !wasPolled) {
++      /* The LEDs just came on: first whatever the serial interrupt still had */
++      while (!sdGetWouldBlock(&SD1))
++        protoConsume(&proto, sdGet(&SD1));
++    }
++    wasPolled = serialPolled;
++    if (taken != serialWrite) {
++      protoConsume(&proto, serialRing[taken++]);
++      heard = chVTGetSystemTimeX();
++      continue;
++    }
++    if (serialPolled) {
++      /* LEDs lit: spin. No sleeping and no locks here, each one holds up the PWM interrupt and dim LEDs twitch. */
++      if (chVTTimeElapsedSinceX(heard) > TIME_MS2I(100)) {
++        protoSilence(&proto);
++        heard = chVTGetSystemTimeX();
++        /* While this chip is sending (a status reply), the serial interrupt can still catch a byte now and
++         * then. Those are out of order: drop them (one lock per 100 ms of quiet does no harm). */
++        while (!sdGetWouldBlock(&SD1))
++          sdGet(&SD1);
++      }
++      continue;
++    }
+     msg = sdGetTimeout(&SD1, TIME_MS2I(100));
+     if (msg == MSG_TIMEOUT) {
+       protoSilence(&proto);
+diff --git a/source/matrix.c b/source/matrix.c
+index e179cd0..ea4187c 100644
+--- a/source/matrix.c
++++ b/source/matrix.c
+@@ -25,6 +25,22 @@ uint16_t animationTicks = 0;
+ /* Internal function prototypes */
+ static void animationCallback(void);
+ static void mainCallback(GPTDriver *_driver);
++
++/*
++ * While the LEDs are lit, the serial port is read from this PWM interrupt, once per tick, after the LED lines are
++ * set, instead of by its own interrupt and a thread that wakes for every byte. Both of those hold this interrupt
++ * up for a few microseconds, at random, and a dim LED is only on for 12.5 to 50 microseconds per cycle: it
++ * visibly twitched whenever colors came in (and stood still on a solid color, when nothing comes in).
++ * main.c takes the bytes from serialRing without sleeping or locking.
++ */
++volatile uint8_t serialRing[256];
++volatile uint8_t serialWrite; /* wraps by itself */
++volatile bool serialPolled;
++static inline void pollSerial(void) {
++  USART_TypeDef *u = SD1.usart;
++  while (u->SIFR & USART_SIFR_RXDNE)
++    serialRing[serialWrite++] = (uint8_t)u->DR;
++}
+ static void pwmRowDimmer(void);
+ static void pwmNextColumn(void);
+ 
+@@ -194,6 +210,7 @@ void mainCallback(GPTDriver *_driver) {
+   pwmCounter += 1;
+   if (pwmCounter < pwmCounterLimit) {
+     pwmRowDimmer();
++    pollSerial();
+     return;
+   }
+ 
+@@ -219,6 +236,7 @@ void mainCallback(GPTDriver *_driver) {
+   pwmCounter = 0;
+ 
+   pwmNextColumn();
++  pollSerial();
+ }
+ 
+ /*
+@@ -241,6 +259,12 @@ void matrixDisable() {
+     gptStop(&GPTD_BFTM0);
+   }
+ 
++  /* Nothing reads the serial port from the timer now: its own interrupt does again. */
++  serialPolled = false;
++  chSysLock();
++  SD1.usart->IER |= USART_IER_RXDRIE;
++  chSysUnlock();
++
+   palClearLine(LINE_LED_PWR);
+ 
+   for (int ledRow = 0; ledRow < NUM_ROW * 3; ledRow++) {
+@@ -262,6 +286,12 @@ void matrixEnable(void) {
+ 
+   palSetLine(LINE_LED_PWR);
+ 
++  /* From here the PWM interrupt reads the serial port (see pollSerial). */
++  chSysLock();
++  SD1.usart->IER &= ~USART_IER_RXDRIE;
++  chSysUnlock();
++  serialPolled = true;
++
+   // start PWM handling interval
+   gptStart(&GPTD_BFTM0, &bftm0Config);
+   gptStartContinuous(&GPTD_BFTM0, 1);
+diff --git a/source/matrix.h b/source/matrix.h
+index ac26843..be656d5 100644
+--- a/source/matrix.h
++++ b/source/matrix.h
+@@ -28,6 +28,11 @@ extern volatile uint16_t animationSkipTicks;
+ /* Is matrix enabled? */
+ extern bool matrixEnabled;
+ 
++/* Serial bytes collected by the PWM interrupt while the LEDs are lit (matrix.c, pollSerial) */
++extern volatile uint8_t serialRing[256];
++extern volatile uint8_t serialWrite;
++extern volatile bool serialPolled;
++
+ /* Animation tick counter used to slow down animations */
+ extern uint16_t animationTicks;
+ 
